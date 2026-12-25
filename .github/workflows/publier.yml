@@ -4,8 +4,6 @@ name: Publier l'app
 # Après une fusion, lancer ce travail (workflow_dispatch). Sinon, la vérification régulière voit le changement.
 # Le journal est public : aucune étape n'y écrit de code, de titre de commit ni de nom de test.
 on:
-  push:
-    branches: [main]
   schedule:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
@@ -20,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CODE_REPO: baptmorvan-wq/portugais-pt
+  CODE_REPO: baptmorvan-wq/fala
 
 defaults:
   run:

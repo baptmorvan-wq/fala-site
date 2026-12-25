@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CODE_REPO: baptmorvan-wq/portugais-pt
+  CODE_REPO: baptmorvan-wq/fala
 
 defaults:
   run:

@@ -1,0 +1,35 @@
+name: Lire le code
+description: Récupère le code de l'app (dépôt privé) dans le dossier code/, sans rien écrire dans le journal.
+inputs:
+  token:
+    description: Jeton de lecture seule du dépôt du code
+    required: true
+  repo:
+    description: Dépôt du code
+    required: true
+  ref:
+    description: Branche à lire
+    default: main
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        REPO: ${{ inputs.repo }}
+        REF: ${{ inputs.ref }}
+      run: |
+        AUTH=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+        echo "::add-mask::$AUTH"
+        git -c http.extraheader="Authorization: Basic $AUTH" clone -q --depth 1 --branch "$REF" "https://github.com/$REPO.git" code 2>/dev/null \
+          || { echo "::error::Code illisible : le jeton CODE_TOKEN manque ou a expiré."; exit 1; }
+        git -C code remote remove origin
+        # Le journal de ce dépôt est public : cette commande cache la sortie des outils.
+        mkdir -p "$RUNNER_TEMP/bin"
+        cat > "$RUNNER_TEMP/bin/discret" <<'S'
+        #!/bin/bash
+        if "$@" > "$RUNNER_TEMP/journal.txt" 2>&1; then echo "OK"; else
+          echo "::error::Une étape a échoué. Relancer la même commande dans le dépôt du code pour voir pourquoi."; exit 1; fi
+        S
+        chmod +x "$RUNNER_TEMP/bin/discret"
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"

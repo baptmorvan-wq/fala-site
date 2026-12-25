@@ -1,0 +1,150 @@
+name: App iPhone
+
+# Fabrique Fala.ipa (app iPhone non signée, voix comprises) sur un Mac gratuit de GitHub.
+# Baptiste l'installe ensuite avec AltStore ou Sideloadly et son identifiant Apple gratuit.
+# Lancé par « Publier l'app » après chaque mise en ligne ; le fichier est remis à jour ici :
+# https://github.com/baptmorvan-wq/portugais-pt/releases/download/iphone/Fala.ipa
+
+on:
+  workflow_dispatch:
+    inputs:
+      branche:
+        description: Branche du code à essayer (compile sans publier). Vide = main, publiée.
+        default: ''
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: iphone-${{ inputs.branche || 'main' }}
+  cancel-in-progress: true
+
+env:
+  CODE_REPO: baptmorvan-wq/portugais-pt
+
+defaults:
+  run:
+    working-directory: code
+
+jobs:
+  ipa:
+    # Mac Intel : même Xcode que macos-26, et les Mac ARM gratuits sont restés introuvables toute la journée du 22/12.
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/code
+        with:
+          token: ${{ secrets.CODE_TOKEN || github.token }}
+          repo: ${{ env.CODE_REPO }}
+          ref: ${{ inputs.branche || 'main' }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: code/package-lock.json
+
+      - run: npm ci --silent
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Catalogue JSON
+        run: discret python content/build.py
+
+      # Les voix (normales et lentes) viennent de la dernière publication réussie : son paquet
+      # GitHub Pages contient déjà tout l'audio, en un seul fichier.
+      - name: Voix déjà publiées (normales et lentes)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=github-pages&per_page=20" --jq '[.artifacts[]|select(.expired|not)][0].workflow_run.id')
+          echo "Publication $RUN"
+          gh run download "$RUN" -R "${{ github.repository }}" -n github-pages -D pages
+          mkdir -p site && tar -xf pages/artifact.tar -C site
+          rsync -a site/audio/ public/audio/
+          echo "$(find public/audio -name '*.mp3' | wc -l) fichiers audio"
+          du -sh public/audio
+
+      - name: Construire l'app web (chemins relatifs)
+        run: |
+          discret npm run build
+          # Fiche de la version embarquée : l'app s'en sert pour se mettre à jour sans réinstaller.
+          discret node scripts/web-manifest.mjs dist
+
+      - name: Copier dans le projet iPhone
+        run: discret npx cap sync ios
+
+      - name: Compiler (sans signature)
+        run: |
+          xcodebuild -version
+          discret xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION=1.0.$((1000 + GITHUB_RUN_NUMBER)) \
+            CURRENT_PROJECT_VERSION=$((1000 + GITHUB_RUN_NUMBER)) \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+          test -d build/Build/Products/Release-iphoneos/App.app
+
+      # Signature « ad hoc » avec les droits (entitlements) : sans elle, AltStore ne verrait pas le
+      # groupe d'apps que Fala partage avec son widget, et le widget resterait vide. AltStore re-signe
+      # ensuite avec l'identifiant Apple de Baptiste en gardant ces droits.
+      - name: Signer avec les droits du widget
+        run: |
+          APP=build/Build/Products/Release-iphoneos/App.app
+          test -d $APP/PlugIns/FalaWidget.appex
+          if [ -d $APP/Frameworks ]; then
+            for f in $APP/Frameworks/*; do codesign --force --sign - --timestamp=none "$f"; done
+          fi
+          codesign --force --sign - --timestamp=none --entitlements ios/App/FalaWidget/FalaWidget.entitlements $APP/PlugIns/FalaWidget.appex
+          codesign --force --sign - --timestamp=none --entitlements ios/App/App/App.entitlements $APP
+          codesign -d --entitlements - $APP/PlugIns/FalaWidget.appex 2>&1 | grep -q group.io.github.baptmorvanwq.fala
+          codesign -d --entitlements - $APP 2>&1 | grep -q group.io.github.baptmorvanwq.fala
+
+      - name: Emballer Fala.ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload Fala.ipa
+          ls -lh Fala.ipa
+
+      - name: Vérifier le contenu de l'app
+        run: |
+          APP=Payload/App.app
+          test -f $APP/public/index.html
+          grep -q 'src="./assets/' $APP/public/index.html
+          test -f $APP/capacitor.config.json
+          test -f $APP/public/fala-build.json
+          head -c 120 $APP/public/fala-build.json; echo
+          N=$(find $APP/public/audio -name '*.mp3' | wc -l)
+          echo "$N voix embarquées"
+          test "$N" -gt 5000
+          plutil -extract NSMicrophoneUsageDescription raw $APP/Info.plist
+          plutil -extract CFBundleIdentifier raw $APP/Info.plist
+          plutil -extract CFBundleShortVersionString raw $APP/Info.plist
+          test -f $APP/Assets.car
+          W=$APP/PlugIns/FalaWidget.appex
+          test -f $W/Assets.car
+          plutil -extract NSExtension.NSExtensionPointIdentifier raw $W/Info.plist | grep -q widgetkit
+          plutil -extract CFBundleIdentifier raw $W/Info.plist
+          plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw $APP/Info.plist | grep -q fala
+
+      - name: Mettre à jour le lien de téléchargement
+        if: ${{ !inputs.branche }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete iphone -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create iphone Fala.ipa \
+            -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Fala pour iPhone (dernière version)" \
+            --notes "App iPhone à installer avec AltStore ou Sideloadly. Version 1.0.$((1000 + GITHUB_RUN_NUMBER)), construite le $(date -u '+%d/%m/%Y %H:%M') UTC."
